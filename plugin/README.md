@@ -875,7 +875,7 @@ and are shared by every agent working in it. The examples use Claude Code's form
 The guard looks for a turn that keeps editing the same files and hitting the same failures. It
 also learns how long this repository's turns usually run when they end well (on their own, with
 no failing check after the last edit): the *envelope*. Until `envelope_min_samples` such turns
-exist the guard does nothing; after that, some thresholds are learned from those turns, on top
+exist the failure-based check does nothing; after that, some thresholds are learned from those turns, on top
 of the preset. A value you set with `loopguard.<name>` wins over both. Defaults at each preset:
 
 | `loopguard.<name>` | `conservative` | `default` | `aggressive` | What it sets |
@@ -892,6 +892,32 @@ of the preset. A value you set with `loopguard.<name>` wins over both. Defaults 
 | `judge_confidence` | 0.85 | 0.7 | 0.55 | how sure the judge must be that a turn is stuck |
 | `gate_min_turns` | 24 | 18 | 12 | tool calls before the judge is asked (never fewer than `min_turns`) |
 | `gate_error_outputs` | 8 | 8 | 8 | failing results that ask the judge without a repeated failure |
+
+**Exact repetitions** (opt-in). A search can return the same empty result indefinitely without
+producing an error message. To check for this in the current repository, run:
+
+```bash
+~/.tokeneconomizer/bin/te --host opencode config set loopguard.repeat_limit=5
+```
+
+This checks the last calls of the current prompt-turn, even before the envelope is learned.
+It compares hashes of the tool, arguments, response and status supplied by the host. Five
+identical searches, or three consecutive copies of a sequence such as `A B A B A B`, trigger
+a redirect without asking the judge. Different arguments or results break a single-call run.
+Recognized edits, explicit waits (such as `sleep` or a `poll_job` tool), and gaps of at least
+30 seconds clear the history. Rapid polling without an explicit wait can still match.
+
+The check shares `loopguard_nudges` with failure-based redirects. Each redirect starts a new
+window; after the budget is spent, the next detection produces one notice, never a forced stop.
+Set `loopguard.repeat_limit=0` to disable both kinds of exact repetition checks.
+
+| Key | Default | What it sets |
+|---|---|---|
+| `loopguard.repeat_limit` | `0` | `0` disables the check; `2`–`128` enables it and sets the identical-call count |
+| `loopguard.repeat_window` | `20` | recent calls available for multi-call sequences; all copies must fit. Single-call runs retain at least `repeat_limit` hashes |
+| `loopguard.pattern_limit` | `3` | consecutive copies of a multi-call sequence |
+| `loopguard.pattern_max_length` | `4` | longest sequence in calls; `1` checks only identical single calls |
+| `loopguard.repeat_cooldown` | `5` | minimum calls after a redirect before another repetition decision |
 
 **Repository map** (off by default; see [Repository map](#repository-map)):
 

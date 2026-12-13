@@ -330,6 +330,40 @@ def test_cold_start_never_intervenes(env, repo):
     assert all(o == {} for o in outs)                 # no envelope learned: resolve-safe
 
 
+def test_opencode_repetition_redirects_on_the_fifth_empty_search_without_a_judge(env, repo):
+    env = dict(env, TE_LOOPGUARD_THRESHOLDS='{"repeat_limit":5}', TE_LOOPGUARD_NUDGES="5")
+    search = ("shell", {"command": "grep missing doc.md"},
+              {"content": "", "isError": False, "exit_code": 1})
+    outs = _turn(env, repo, "s", "p1", [search] * 34, "opencode")
+    assert [i for i, o in enumerate(outs, 1) if o] == [5, 10, 15, 20, 25, 30]
+    assert "You are stuck in a loop" in outs[4]["hookSpecificOutput"]["additionalContext"]
+    assert "identical results" in outs[4]["systemMessage"]
+    assert "still looks stuck" in outs[29]["systemMessage"]
+    log = store_for(env, repo, "opencode").read_lines("events.jsonl")
+    assert [e["reason"] for e in log if e["kind"] == "nudge"] == ["repetition:1x5"] * 5
+    assert not any(_turn(env, repo, "s", "p2", [search] * 4, "opencode"))
+    assert not any(_turn(env, repo, "s", "p3", [search] * 4, "opencode"))
+
+
+def test_repetition_compares_uncapped_results_and_error_status(env, repo):
+    env = dict(env, TE_LOOPGUARD_THRESHOLDS='{"repeat_limit":5}')
+
+    def read(text, error=False):
+        return "read", {"path": "file"}, {"content": text, "isError": error}
+
+    prefix = "x" * hosts.RESULT_CAP
+    calls = [read(prefix + str(i)) for i in range(6)] + [read("same")] * 4 + [read("same", True)]
+    assert not any(_turn(env, repo, "s", "p", calls, "opencode"))
+
+
+def test_repetition_respects_shadow_and_guard_off(env, repo):
+    env = dict(env, TE_LOOPGUARD_THRESHOLDS='{"repeat_limit":5}')
+    assert not any(_turn(dict(env, TE_SHADOW="1"), repo, "s", "shadow", GREEN))
+    assert not any(_turn(dict(env, TE_LOOPGUARD="off"), repo, "s", "off", GREEN))
+    events = store_for(env, repo).read_lines("events.jsonl")
+    assert [e["shadow"] for e in events if e["kind"] == "nudge"] == [True]
+
+
 def test_warm_guard_nudges_then_only_notifies_in_an_interactive_session(env, repo):
     for k in range(5):
         _turn(env, repo, "s", f"g{k}", GREEN)          # five ended-green turns of 8 calls

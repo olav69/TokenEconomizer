@@ -248,6 +248,7 @@ def replay_envelope(ctx, transcript_path):
         return 0
     level, overrides = cfg.loopguard_aggr, cfg.loopguard_thresholds
     thr = loopguard.base_thresholds(level, overrides)
+    thr["repeat_limit"] = 0   # importing history learns the envelope, never delivers redirects
     recorded = 0
     turns = ctx.host.prompt_turns(transcript_path)
     turn = next(turns, None)

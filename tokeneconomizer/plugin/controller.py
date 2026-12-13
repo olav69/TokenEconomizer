@@ -388,9 +388,10 @@ class LiveController:
         for name, args, text, ok in calls[seen:]:
             if ok:
                 continue
+            # This is a failure-only replay, not a sequence of consecutive observations.
             g.fold(name, args, text, 1,
                    envelope=None,
-                   thr=dict(thr, backstop_turns=None) if thr is not None else None,
+                   thr=dict(thr, backstop_turns=None, repeat_limit=0) if thr is not None else None,
                    judge=None)
         s["droid_log_seen"] = len(calls)
 
@@ -400,8 +401,8 @@ class LiveController:
         makes every call to redirect but the backstop's. The hook only starts a job, and a later
         call picks up its verdict with the redirect already written, so the agent never waits.
 
-        None before this repository has an envelope -- the guard does not act on a repository
-        whose usual turns it has not learned (the rule fallback never acts without one either).
+        None before this repository has an envelope. The opt-in exact repetition check needs
+        neither the envelope nor a judge.
         While this agent's model calls are paused, or it has none (`sidecall.NO_SIDE_CALLS`),
         a judge that never answers: the turn is spared, as a missing verdict is, rather than
         redirected on the rule alone."""
@@ -447,9 +448,13 @@ class LiveController:
         # never reaches this fold: recover the failures the session log shows
         # before judging this call, or the judge never wakes on a failure loop.
         self._reconcile_droid_failures(s, g, thr)
+        # Include status and the full result, not only the first RESULT_CAP characters used
+        # for error matching. Exclude hook bookkeeping (call IDs, timestamps, etc.).
+        observation = (event, self.p.get("tool_name"), self.p.get("tool_input"),
+                       self.p.get("tool_response"), self.p.get("tool_result"), self.p.get("error"))
         decision = g.fold(name, args, text, code, envelope=envelope, thr=thr,
                           judge=self._judge(thr, envelope),
-                          nudge_budget=self.cfg.loopguard_nudges)
+                          nudge_budget=self.cfg.loopguard_nudges, observation=observation)
         # A queued call's hook has already answered, so a decision reached on it waits, untouched
         # and uncounted, for the turn's next call: acting on it here would spend the turn's redirect
         # on an answer no one reads.
@@ -468,10 +473,11 @@ class LiveController:
                 s["nudges"] = int(s.get("nudges", 0)) + 1
                 self._log("nudge", reason=reason, tool_calls=g.cum_turns, envelope=envelope)
                 if not self.cfg.shadow:
+                    detail = ("the same calls returned identical results" if short == "repetition"
+                              else "the same failure kept recurring")
                     out = merge_outputs(
                         self.host.context(event, body),
-                        self.host.notice(f"TokenEconomizer nudged this turn ({short}): the "
-                                         f"same failure kept recurring."))
+                        self.host.notice(f"TokenEconomizer nudged this turn ({short}): {detail}."))
             elif action == "abort" and not g.abort_delivered:
                 # Still stuck after the redirect. The plugin never stops a turn itself -- the
                 # agents' hooks cannot all do it, and the person decides -- so the last rung is

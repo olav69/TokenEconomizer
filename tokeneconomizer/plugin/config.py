@@ -164,6 +164,12 @@ LOOPGUARD_KEYS = {
     "judge_confidence": (float, 0.0, 1.0, "the judge's confidence needed to redirect"),
     "gate_min_turns": (int, 1, None, "tool calls before the judge is consulted"),
     "gate_error_outputs": (int, 1, None, "failing results that wake the judge without a repeat"),
+    "repeat_limit": (int, 0, 128, "identical calls and results before a redirect "
+                                   "(0 disables repetition checks)"),
+    "repeat_window": (int, 2, 128, "recent calls available to match repeating sequences"),
+    "pattern_limit": (int, 2, 64, "complete copies of a repeating sequence"),
+    "pattern_max_length": (int, 1, 16, "longest sequence to check (1 for single calls only)"),
+    "repeat_cooldown": (int, 0, None, "calls after a redirect before another repetition decision"),
 }
 
 
@@ -339,6 +345,9 @@ class LiveConfig:
             v = kind(number) if kind is int else kind(value)
         except (TypeError, ValueError, OverflowError) as e:
             self.warnings.append(f"{source}: loopguard.{name}={value!r} rejected ({e})")
+            return False
+        if name == "repeat_limit" and v == 1:
+            self.warnings.append(f"{source}: loopguard.repeat_limit must be 0 or at least 2")
             return False
         if (lo is not None and v < lo) or (hi is not None and v > hi):
             rng = f">= {lo}" if hi is None else f"between {lo} and {hi}"

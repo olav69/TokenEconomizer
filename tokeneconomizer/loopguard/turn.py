@@ -2,7 +2,8 @@
 
 Each tool call arrives as a separate hook process, so the guard's state is on disk between
 calls (`to_dict` / `TurnGuard(data=...)`). Per call it folds the result into a `SpiralState`,
-checks the cumulative backstop, and asks `rules.assess_abort` (gate -> optional paid judge ->
+checks for exact repetitions if enabled, checks the cumulative backstop, and asks
+`rules.assess_abort` (gate -> optional paid judge ->
 envelope fallback) whether the turn is stuck; the first stuck verdict is answered with a
 redirect, a later one with a stop verdict (which the plugin delivers as a notice to the person,
 never as a stop). After a redirect the per-segment state starts afresh, which is the agent's fair
@@ -16,13 +17,15 @@ window to recover.
     agent stopped on its own, the guard did not stop it, and no verification after its last edit
     failed (`resolved_proxy`).
 """
+import hashlib
+import json
 import os
 import re
 import shlex
 import time
 
 from ..trace import RTK_WORDS
-from .rules import DEFAULT_THRESHOLDS, assess_abort, is_stuck, nudge_text
+from .rules import DEFAULT_THRESHOLDS, assess_abort, is_stuck, nudge_text, repeated_suffix
 from .shell_edits import (_split_heredocs, fold_shell_edits, shell_edit_targets,
                           shell_revert_targets)
 from .state import ERR_RE, TEST_RUN_RE, SpiralState, canon_tool
@@ -381,6 +384,10 @@ def runner_verdict(text):
 
 
 _EDIT = {"edit", "create"}
+_WAIT_TOOL = re.compile(r"(?:^|[._-])(?:wait|poll|watch|sleep)(?:$|[._-])", re.I)
+_WAIT_COMMAND = re.compile(
+    r"(?:^|[;&|\n])\s*(?:\S*/)?(?:sleep|wait|watch|start-sleep|poll)(?=\s|[;&|]|$)|"
+    r"(?:^|\s)(?:--watch|--follow|tail\s+-[fF]|gh\s+run\s+watch)(?:\s|$)", re.I)
 
 
 def state_to_dict(st):
@@ -428,6 +435,8 @@ class TurnGuard:
         self.judge_pending = d.get("judge_pending") or None   # {"id", "since", "segment"}
         self.nudge_ready = d.get("nudge_ready") or None       # a redirect the judge wrote
         self.held = d.get("held") or None     # a decision no hook could say yet: [action, reason]
+        self.fingerprints = list(d.get("fingerprints", []))
+        self.repeat_at = d.get("repeat_at", 0)
 
     def to_dict(self):
         return {"turn_key": self.turn_key, "st": state_to_dict(self.st),
@@ -441,7 +450,9 @@ class TurnGuard:
                 "last_verify": self.last_verify, "last_verify_failed": self.last_verify_failed,
                 "edits": self.edits, "verifications": self.verifications,
                 "judge_pending": self.judge_pending, "nudge_ready": self.nudge_ready,
-                "held": self.held}
+                "held": self.held,
+                **({"fingerprints": self.fingerprints, "repeat_at": self.repeat_at}
+                   if self.fingerprints else {})}
 
     # ---- outcome tracking for the ended-green proxy ----------------------------------
     def _track(self, name, result, exit_code, shell_edits, verifies):
@@ -539,13 +550,35 @@ class TurnGuard:
             return None
         return call
 
+    def _repetition(self, name, cmd, observation, thr):
+        """Only consecutive, fast, identical observations count. Never persist the payload."""
+        limit = thr.get("repeat_limit", 0)
+        if (not limit or not name or self.last_edit == self.cum_turns
+                or name.lower() in ("patch", "multi_edit") or _WAIT_TOOL.search(name)
+                or (cmd and _WAIT_COMMAND.search(cmd))):
+            self.fingerprints.clear()
+            return None
+        now = time.time()
+        if now - self.repeat_at >= 30:     # spaced retries or a user pausing the session
+            self.fingerprints.clear()
+        self.repeat_at = now
+        encoded = json.dumps(observation, sort_keys=True, separators=(",", ":"))
+        self.fingerprints.append(hashlib.blake2s(encoded.encode(), digest_size=16).hexdigest())
+        del self.fingerprints[:-max(limit, thr["repeat_window"])]
+        if self.nudges_done and self.st.turns < thr["repeat_cooldown"]:
+            return None
+        return repeated_suffix(self.fingerprints, thr)
+
     # ---- one completed tool call ------------------------------------------------------
     def fold(self, name, args, result, exit_code=None, *, envelope=None, thr=None,
-             judge=None, nudge_budget=1):
+             judge=None, nudge_budget=1, observation=None):
         """Fold one call; return None, ("nudge", reason) or ("abort", reason).
 
         The body is `NudgeGuard.monitor` for a single completed call."""
         thr = thr or DEFAULT_THRESHOLDS
+        # Capture the reported exit code before test-specific inference below. Live hooks can
+        # supply the original arguments and uncapped response, including the host's error flag.
+        observed = (name, exit_code, observation if observation is not None else (args, result))
         cmd = (args or {}).get("command") if canon_tool(name) == "bash" else None
         shell_edits = shell_edit_targets(cmd) if cmd is not None else []
         if shell_edits:
@@ -583,6 +616,19 @@ class TurnGuard:
         self._track(name, result, exit_code, shell_edits, verifies)
         if self.aborted or self.held:
             return None
+
+        match = self._repetition(name, cmd, observed, thr)
+        if match:
+            width, copies = match
+            reason = f"repetition:{width}x{copies}"
+            if self.nudges_done >= nudge_budget:
+                return self._stop("abort", reason, envelope)
+            unit = "the same tool call" if width == 1 else f"the same {width}-call sequence"
+            self.nudge_ready = (
+                f"Process check (automated): You are stuck in a loop. You ran {unit} "
+                f"{copies} times in a row with identical results. Use the evidence you already "
+                "have and try a different approach. If blocked, explain what is missing.")
+            return self._stop("nudge", reason, envelope)
 
         backstop = thr.get("backstop_turns")
         if backstop is None and envelope is not None:
@@ -647,6 +693,7 @@ class TurnGuard:
         self.nudges_done += 1
         self.segment += 1
         self.st = SpiralState()
+        self.fingerprints.clear()
         self.judge_last = -999
         self.judge_gap = self.JUDGE_BASE_GAP
         self.judge_pending = None          # a verdict on the old segment is about the old one

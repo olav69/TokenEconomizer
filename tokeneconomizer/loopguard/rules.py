@@ -40,6 +40,12 @@ DEFAULT_THRESHOLDS = {
     # strict heuristic DECISION used only in the no-judge fallback).
     "gate_min_turns": 18,        # don't wake the judge before the loop has had time to form
     "gate_error_outputs": 8,     # OR: a lot of errors even without an exact repeat
+    # Opt-in live check, independent of error markers, the judge and the learned envelope.
+    "repeat_limit": 0,           # enable with e.g. 5 identical calls and results
+    "repeat_window": 20,         # recent calls available to match multi-call cycles
+    "pattern_limit": 3,          # complete copies of a cycle
+    "pattern_max_length": 4,     # 1 restricts detection to a single repeated call
+    "repeat_cooldown": 5,        # calls after a redirect before another repetition decision
 }
 
 
@@ -73,6 +79,23 @@ def scaled_thresholds(level="default"):
     thr = dict(DEFAULT_THRESHOLDS)
     thr.update(SPIRAL_LEVELS.get(level, SPIRAL_LEVELS["default"]))
     return thr
+
+
+def repeated_suffix(history, thr):
+    """Return (period, copies) for an exact run ending at the latest call, shortest first."""
+    limit = thr["repeat_limit"]
+    if not limit:
+        return None
+    if len(history) >= limit and len(set(history[-limit:])) == 1:
+        return 1, limit
+    copies = thr["pattern_limit"]
+    longest = min(thr["pattern_max_length"], min(len(history), thr["repeat_window"]) // copies)
+    for width in range(2, longest + 1):
+        block = history[-width:]
+        # AAAAAA is not ABABAB: never bypass a higher single-call limit.
+        if len(set(block)) > 1 and history[-width * copies:] == block * copies:
+            return width, copies
+    return None
 
 
 def gate_for_judge(state, thr=None):
