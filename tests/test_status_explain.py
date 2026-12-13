@@ -66,6 +66,54 @@ def test_status_says_when_part_of_the_total_is_priced_on_the_fallback_curve(stat
     assert json.loads(run("--json"))["ledger"]["fallback_sessions"] == 1
 
 
+def test_status_counts_redirects_before_and_after_folding_and_on_resume(status):
+    ctx, run = status
+    ctx.store.append("events.jsonl", {"kind": "nudge", "session_id": "s",
+                                      "reason": "judge-stuck@0.85:private details"})
+    ctx.store.append("events.jsonl", {"kind": "abort", "session_id": "s",
+                                      "reason": "judge-stuck@0.90", "delivered": "notice"})
+    ctx.store.append("events.jsonl", {"kind": "turn", "session_id": "s", "nudges": 1,
+                                      "aborted": True})
+    live = json.loads(run("--json"))["loopguard"]
+    assert live["redirects"] == live["still_stuck_notices"] == 1
+    ctx.store.append("ledger.jsonl", {"kind": "session", "session_id": "s", "nudges": 1,
+                                      "aborts": 1, "turns": 1})
+    assert json.loads(run("--json"))["loopguard"] == live
+
+    ctx.store.append("events.jsonl", {"kind": "nudge", "session_id": "s", "reason": "repetition:1x5"})
+    out = run()
+    assert "2 total (1 judge-based, 1 repetition-based)" in out
+    assert "1 still-stuck" in out and "private details" not in out
+    raw = run("--json")
+    assert "private details" not in raw
+    data = json.loads(raw)
+    assert data["ledger"]["nudges"] == 1  # historical folded totals retain their meaning
+    assert data["loopguard"]["redirects_by_reason"] == {
+        "judge": 1, "repetition": 1, "heuristic": 0, "unknown": 0}
+
+
+def test_status_uses_session_local_fallback_and_ignores_simulated_decisions(status):
+    ctx, run = status
+    ctx.store.append("ledger.jsonl", {"kind": "session", "session_id": "old", "nudges": 2,
+                                      "aborts": 1})
+    ctx.store.append("ledger.jsonl", {"kind": "session", "session_id": "import", "nudges": 10,
+                                      "imported": True})
+    ctx.store.append("ledger.jsonl", {"kind": "session", "session_id": "dry", "nudges": 5,
+                                      "shadow": True})
+    for event in [
+        {"kind": "nudge", "session_id": "old", "reason": "cum-backstop:60>=50t"},
+        {"kind": "nudge", "session_id": "new", "reason": "repetition:2x3"},
+        {"kind": "nudge", "session_id": "new", "reason": "repetition:1x5", "shadow": True},
+        {"kind": "abort", "session_id": "new", "shadow": True},
+        {"kind": "undelivered", "session_id": "new", "action": "nudge"},
+    ]:
+        ctx.store.append("events.jsonl", event)
+    guard = json.loads(run("--json"))["loopguard"]
+    assert guard["redirects"] == 3 and guard["still_stuck_notices"] == 1
+    assert guard["redirects_by_reason"] == {
+        "judge": 0, "repetition": 1, "heuristic": 1, "unknown": 1}
+
+
 def test_cold_start_does_not_blame_a_firing_gate_without_any_facts(status):
     ctx, run = status
     out = run("--explain")

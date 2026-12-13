@@ -218,7 +218,9 @@ def cmd_status(args):
     unt = ctx.store.read("untool.json") or {}
     env_tracker = loopguard.load_envelope(ctx.store, cfg.loopguard_aggr,
                                           cfg.loopguard_thresholds)
-    ledger = accounting.summarize(ctx.store.read_lines("ledger.jsonl"))
+    records = ctx.store.read_lines("ledger.jsonl")
+    ledger = accounting.summarize(records)
+    activity = accounting.guard_activity(records, ctx.store.read_lines("events.jsonl"))
     # Sessions imported from the agent's history are counted apart from the plugin's own.
     inj_imported = int(inj.get("imported_sessions", 0) or 0)
     unt_imported = int(unt.get("imported_sessions", 0) or 0)
@@ -239,7 +241,7 @@ def cmd_status(args):
                       "applied": denylist.applied_for(ctx.store, ctx.repo.root,
                                                       ctx.host.name)},
         "loopguard": {"mode": cfg.loopguard, "envelope": env_tracker.envelope,
-                      "ended_green_turns": len(env_tracker.resolved_turns)},
+                      "ended_green_turns": len(env_tracker.resolved_turns), **activity},
         "history": history.summary(ctx),
         "ledger": ledger})
     if getattr(args, "explain", False):
@@ -296,8 +298,14 @@ def cmd_status(args):
     sp = out["loopguard"]
     env_s = f"{sp['envelope']:.0f} tool calls" if sp["envelope"] else "not learned yet"
     print(f"  loopguard    envelope {env_s} ({sp['ended_green_turns']} ended-green turns); "
-          f"{ledger['nudges']} redirect(s), {ledger['aborts']} still-stuck notice(s) over "
-          f"{ledger['turns']} turns")
+          f"{ledger['turns']} turns in folded sessions")
+    counts = sp["redirects_by_reason"]
+    detail = f"{counts['judge']} judge-based, {counts['repetition']} repetition-based"
+    for key in ("heuristic", "unknown"):
+        if counts[key]:
+            detail += f", {counts[key]} {key}"
+    print(f"  redirects    {sp['redirects']} total ({detail})")
+    print(f"  notices      {sp['still_stuck_notices']} still-stuck")
     for name, why in out.get("explanations", {}).items():
         print(f"  explain      {name}: {why}")
     return 0

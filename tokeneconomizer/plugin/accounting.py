@@ -9,6 +9,8 @@ corrupts a comparison). A user's session must still be recorded, so an unpriced 
 a labelled fallback curve and the record says `priced_by: "fallback"`; Claude ids never need it,
 because every `claude-*` id already resolves to the Claude curve.
 """
+from collections import Counter
+
 from .. import ledger, pricing
 
 FALLBACK_WEIGHTS = dict(input=1.0, cache_read=0.10, cache_write=1.25, output=6.0)
@@ -63,6 +65,51 @@ def summarize(records):
         "turns": sum(int(r.get("turns") or 0) for r in sessions),
         "injected_sessions": sum(1 for r in sessions if r.get("injected_chars")),
     }
+
+
+def guard_activity(records, events):
+    """Count interventions as they happen, including turns resumed after the session folded.
+
+    A fold copies cumulative counts, not reasons. Use it only to fill gaps in the event log
+    for that session. Shadow decisions also used up a count but did not send a redirect.
+    """
+    missing = Counter()
+    for row in records:
+        if row.get("kind") == "session" and not row.get("imported") and not row.get("shadow"):
+            sid = row.get("session_id")
+            missing[sid, "nudge"] += int(row.get("nudges") or 0)
+            missing[sid, "abort"] += int(row.get("aborts") or 0)
+
+    redirects = {"judge": 0, "repetition": 0, "heuristic": 0, "unknown": 0}
+    notices = 0
+    for event in events:
+        kind = event.get("kind")
+        if kind not in ("nudge", "abort") or event.get("imported"):
+            continue  # turn summaries and undelivered decisions are not interventions
+        missing[event.get("session_id"), kind] -= 1
+        if event.get("shadow"):
+            continue
+        if kind == "abort":
+            notices += 1
+            continue
+        # The suffix can contain free-form judge text. Only expose known categories.
+        reason = str(event.get("reason") or "").partition(":")[0].partition("@")[0]
+        if reason in ("judge-stuck", "ambiguous-past-envelope"):
+            redirects["judge"] += 1
+        elif reason == "repetition":
+            redirects["repetition"] += 1
+        elif reason in ("backstop", "cum-backstop", "envelope"):
+            redirects["heuristic"] += 1
+        else:
+            redirects["unknown"] += 1
+
+    for (_, kind), count in missing.items():
+        if kind == "nudge":
+            redirects["unknown"] += max(0, count)
+        else:
+            notices += max(0, count)
+    return {"redirects": sum(redirects.values()), "redirects_by_reason": redirects,
+            "still_stuck_notices": notices}
 
 
 def fmt_tokens(n):

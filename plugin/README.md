@@ -763,6 +763,11 @@ repository is not used by Codex there), while settings are shared by every agent
   edits through the same failures is redirected even if the judge disagrees. The plugin never
   stops a turn itself. Where the notice appears, and how to stop the turn, on each agent and in
   each mode: [When a turn gets stuck](../README.md#when-a-turn-gets-stuck).
+  `status` counts redirects by reason and shows still-stuck notices as they are logged, including
+  those in active or resumed sessions. Shadow and undelivered decisions are excluded. Redirects
+  recorded only in the folded ledger have an unknown reason. In `status --json`, see
+  `loopguard.redirects`, `loopguard.redirects_by_reason` and `loopguard.still_stuck_notices`.
+  The `ledger` totals and turn count still describe folded sessions only.
 - **Cost.** `status` shows each session's tokens, priced after it ends, and the plugin's own
   overhead: the loop guard's judge, and micro-skills' proposer when it is on. A session whose
   model is in no price table (xAI's on Grok; on Antigravity, whose log names no model, every
